@@ -158,8 +158,8 @@ State state_create(String midi_file) {
 }
 
 StateInfo state_info(State state) {
-	// Προς υλοποίηση
-	return NULL;
+	assert(state);
+	return &state->info; //επιστρέφει πρόσβαση στα δεδομένα
 }
 
 int state_playing_channel(State state) {
@@ -170,9 +170,9 @@ int state_playing_channel(State state) {
 	//
 	// Το κανάλι στο οποίο παίζει "live" ο χρήστης είναι το κανάλι του clip στο
 	// οποίο δείχνει το recording_index.
-
-	// Προς υλοποίηση
-	return 0;
+	assert(state);
+	Clip clip = vector_get_at(state->clips, state->recording_index);
+	return clip -> channel; // Επιστρέφει το κανάλι του ενεργού clip
 }
 
 double state_measure_duration(State state) {
