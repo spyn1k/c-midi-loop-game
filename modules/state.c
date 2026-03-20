@@ -176,13 +176,18 @@ int state_playing_channel(State state) {
 }
 
 double state_measure_duration(State state) {
+	assert(state != NULL);
 	MidiFile midi = state->midi_file;
-	return midi->time_signature[0] * (60.0 / midi->tempo) * (4.0 / midi->time_signature[1]);
+	assert(midi != NULL);
+	assert(midi -> tempo > 0);
+	assert(midi -> time_signature[1] > 0); // για να μην γίνει διαίρεση με το 0
+	return midi->time_signature[0] * (60.0 / midi->tempo) * (4.0 / midi->time_signature[1]); // συνολικη διάρκεια ενός μουσικού μέτρου σε δευτερολεπτα
 }
 
 double state_total_duration(State state) {
-	// Προς υλοποίηση
-	return 0.0;
+	assert(state != NULL);
+	assert(state -> midi_file != NULL);
+	return state -> midi_file -> duration;
 }
 
 List state_displayed_notes(State state, double time_window) {
