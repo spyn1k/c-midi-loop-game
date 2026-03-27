@@ -191,8 +191,43 @@ double state_total_duration(State state) {
 }
 
 List state_displayed_notes(State state, double time_window) {
-	// Προς υλοποίηση
-	return NULL;
+	assert(state != NULL);
+	assert(time_window >= 0);
+	double current_time = state -> info.time;
+	double window_end = current_time + time_window;
+	assert(state -> recording_index < vector_size(state -> clips));
+	// Γιατί αυτο ειναι το τρεχόν segment του παίκτη
+	Clip active_clip = vector_get_at(state -> clips, state -> recording_index);
+	double clip_start = active_clip -> start;
+	double clip_end = clip_start + active_clip -> duration;
+	
+	// Δημιουργούμε νεα λιστα ωστε ο caller να εχει πληρες ownership
+	List result = list_create(free);
+
+	// Η Διάσχηση γινεται σε χρονική σειρά
+	// αρα η result ειναι ήδη ταξινομημενη  
+	for (ListNode node = list_first(state -> midi_file -> events);
+		 node != LIST_EOF;
+		 node = list_next(state -> midi_file -> events, node)){
+
+		MidiEvent event = list_node_value(state -> midi_file -> events, node);
+		
+		// Κραταμε μόνο NOTE events του ενεργού channel
+		// στο παράθυρο [current_time, window_end] και εντός [clip_start, clip_end].
+		if (event -> type == MIDI_NOTE &&
+			event -> channel == active_clip -> channel &&
+			event -> time >= current_time &&
+			event -> time <= window_end &&
+			event -> time >= clip_start &&
+			event -> time <= clip_end){
+			
+				// Κάνουμε clone κάθε για να μην εξαρταται το result απτο source list
+				MidiEvent clone = malloc(sizeof(*clone));
+				*clone = *event;
+				list_insert_next(result,list_last(result), clone);
+		}
+	}
+	return result;
 }
 
 List state_playback_events(State state, double since) {
