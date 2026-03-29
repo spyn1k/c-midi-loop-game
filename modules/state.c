@@ -230,15 +230,128 @@ List state_displayed_notes(State state, double time_window) {
 	return result;
 }
 
+static void insert_event_sorted(List list, MidiEvent new_event) {
+	ListNode previous_node = LIST_BOF;
+
+	// Περνάμε απο ολα τα γεγονότα 1-1 απο αρχή μέχρι τέλος
+	for (ListNode current_node = list_first(list);
+		 current_node != LIST_EOF;
+		 current_node = list_next(list, current_node)){
+
+			MidiEvent current_event = list_node_value(list, current_node);
+
+			//Αν βρούμε κατι που συμβαίνει πιο μετά τοτε σταματάμε το search 
+			if (current_event -> time > new_event -> time) break;
+			previous_node = current_node;
+		 }
+		 //Εισαγωγή του νεου γεγονότος αμέσως μετα τον previous_node
+		 list_insert_next(list, previous_node, new_event);		 
+}
+
 List state_playback_events(State state, double since) {
-	// Προς υλοποίηση
-	return NULL;
+	assert(state != NULL);
+	assert(since >= 0);
+	double now = state->info.time;
+	double from = now - since;
+
+	// Δεν θέλουμε αρνητικό χρόνο στο timeline του τραγουδιου
+	if(from < 0){
+		from = 0;
+	}
+
+	List result = list_create(free);
+
+	// Τα βάζουμε πρώτα για να στηθεί σωστά ο ήχος πριν μπουν οι νότες
+	for (ListNode node = list_first(state -> midi_events);
+		 node != LIST_EOF;
+		 node = list_next(state -> midi_events, node)){
+		
+		MidiEvent event = list_node_value(state -> midi_events, node);
+
+		// Εδω κρατάμε μόνο οτι ακούγεται από το from μέχρι το now
+		if (from <= event -> time && event -> time <= now){
+			MidiEvent clone = malloc(sizeof(*clone));
+			*clone = *event;
+			insert_event_sorted(result, clone);  // Sorted insert για να μείνει η λίστα σε σωστή χρονική σειρά
+		}
+		}
+
+		// Βάζουμε τις recorded νότες από όλα τα clips
+		 for (int i = 0; i < vector_size(state -> clips); i++){
+			Clip clip = vector_get_at(state -> clips, i);
+			
+			if (clip -> duration <= 0){
+				continue;
+			}
+
+	// Για κάθε "play" του clip		
+	for (ListNode pnode = list_first(clip -> plays);
+		pnode != LIST_EOF;
+	 	pnode = list_next(clip -> plays, pnode)){
+		
+		ClipPlay play = list_node_value(clip -> plays, pnode);
+
+		double play_start = play -> start;
+		double play_end = play -> start + play -> duration;
+
+		// Αν αυτό το play segment δεν τέμνει το from μέχρι now τοτε δεν χρειάζεται να το δούμε
+		if(play_end < from || play_start > now){ 
+			continue;
+		}
+		
+	// Για κάθε recorded note του clip
+	for (ListNode rnode = list_first(clip -> recorded);
+		 rnode != LIST_EOF;
+		 rnode = list_next(clip -> recorded, rnode)){
+
+		 MidiEvent rec = list_node_value(clip -> recorded, rnode);
+
+		 if(rec -> type == MIDI_NOTE){
+			double rel = rec -> time - clip -> start; // Πόσο μετά την αρχή του clip παίζει η νότα
+			if (rel < 0 || rel > clip -> duration) continue; // Κρατάμε τα notes που όντως ανήκουν στο rec κομμάτι
+
+			// Επαναλαμβάνουμε το μοτίβο του clip μέσα στο play segment
+			for (double j = 0; j < play -> duration; j += clip -> duration){
+				double t = play_start + rel + j;
+				
+				 // Αν περάσαμε το τέλος του play σταματάμε
+				if (t > play_end) break;
+
+				// Κρατάμε μόνο οτι πέφτει στο παράθυρο from μεχρι now
+				if (t < from|| t >  now ) continue; 
+
+				// Clone για να μην πειραχτεί το αρχικό recorded event
+				MidiEvent clone = malloc(sizeof(*clone));
+				*clone = *rec;
+				clone -> time = t;
+				insert_event_sorted(result, clone);
+				 
+			}
+		 }
+		 
+		 }
+	}
+}
+	return result;
 }
 
 void state_update(State state, KeyState ks, double elapsed_time) {
 	// Προς υλοποίηση
 }
 
+// Καθαριζει οσα δεσμευει το state_create
 void state_destroy(State state) {
-	// Προς υλοποίηση
+    if (state == NULL)
+        return; // δεν εχουμε κάτι να καθαρίσουμε
+
+    if (state->midi_events != NULL)
+        list_destroy(state->midi_events);
+
+    if (state->clips != NULL)
+        vector_destroy(state->clips);
+
+    if (state->midi_file != NULL)
+        k08midi_file_destroy(state->midi_file);
+
+    free(state);
 }

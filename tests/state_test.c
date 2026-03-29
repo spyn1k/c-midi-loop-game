@@ -68,12 +68,26 @@ void test_state_update() {
 	state_destroy(state);
 }
 
+void test_state_displayed_notes_basic() {
+
+State state = state_create("test.mid");
+TEST_ASSERT(state != NULL);
+
+}
+
+void test_state_playback_events_basic() {
+
+State state = state_create("test.mid");
+TEST_ASSERT(state != NULL);
+
+}
 
 // Λίστα με όλα τα tests προς εκτέλεση
 TEST_LIST = {
 	{ "test_state_create", test_state_create },
 	{ "test_state_basic_functions", test_state_basic_functions },
 	{ "test_state_update", test_state_update },
-
+	{ "test_state_displayed_notes_basic", test_state_displayed_notes_basic },
+	{ "test_state_playback_events_basic", test_state_playback_events_basic },
 	{ NULL, NULL } // τερματίζουμε τη λίστα με NULL
 };
