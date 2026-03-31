@@ -233,14 +233,12 @@ List state_displayed_notes(State state, double time_window) {
 static void insert_event_sorted(List list, MidiEvent new_event) {
 	ListNode previous_node = LIST_BOF;
 
-	// Περνάμε απο ολα τα γεγονότα 1-1 απο αρχή μέχρι τέλος
 	for (ListNode current_node = list_first(list);
 		 current_node != LIST_EOF;
 		 current_node = list_next(list, current_node)){
 
 			MidiEvent current_event = list_node_value(list, current_node);
-
-			//Αν βρούμε κατι που συμβαίνει πιο μετά τοτε σταματάμε το search 
+ 
 			if (current_event -> time > new_event -> time) break;
 			previous_node = current_node;
 		 }
@@ -270,73 +268,126 @@ List state_playback_events(State state, double since) {
 
 		// Εδω κρατάμε μόνο οτι ακούγεται από το from μέχρι το now
 		if (from <= event -> time && event -> time <= now){
-			MidiEvent clone = malloc(sizeof(*clone));
+			MidiEvent clone = malloc(sizeof(*clone)); // malloc γιατί το event πρέπει να μείνει μετα το return
 			*clone = *event;
 			insert_event_sorted(result, clone);  // Sorted insert για να μείνει η λίστα σε σωστή χρονική σειρά
 		}
 		}
 
-		// Βάζουμε τις recorded νότες από όλα τα clips
-		 for (int i = 0; i < vector_size(state -> clips); i++){
-			Clip clip = vector_get_at(state -> clips, i);
-			
-			if (clip -> duration <= 0){
-				continue;
-			}
-
-	// Για κάθε "play" του clip		
-	for (ListNode pnode = list_first(clip -> plays);
-		pnode != LIST_EOF;
-	 	pnode = list_next(clip -> plays, pnode)){
-		
-		ClipPlay play = list_node_value(clip -> plays, pnode);
-
-		double play_start = play -> start;
-		double play_end = play -> start + play -> duration;
-
-		// Αν αυτό το play segment δεν τέμνει το from μέχρι now τοτε δεν χρειάζεται να το δούμε
-		if(play_end < from || play_start > now){ 
-			continue;
-		}
-		
-	// Για κάθε recorded note του clip
-	for (ListNode rnode = list_first(clip -> recorded);
-		 rnode != LIST_EOF;
-		 rnode = list_next(clip -> recorded, rnode)){
-
-		 MidiEvent rec = list_node_value(clip -> recorded, rnode);
-
-		 if(rec -> type == MIDI_NOTE){
-			double rel = rec -> time - clip -> start; // Πόσο μετά την αρχή του clip παίζει η νότα
-			if (rel < 0 || rel > clip -> duration) continue; // Κρατάμε τα notes που όντως ανήκουν στο rec κομμάτι
-
-			// Επαναλαμβάνουμε το μοτίβο του clip μέσα στο play segment
-			for (double j = 0; j < play -> duration; j += clip -> duration){
-				double t = play_start + rel + j;
-				
-				 // Αν περάσαμε το τέλος του play σταματάμε
-				if (t > play_end) break;
-
-				// Κρατάμε μόνο οτι πέφτει στο παράθυρο from μεχρι now
-				if (t < from|| t >  now ) continue; 
-
-				// Clone για να μην πειραχτεί το αρχικό recorded event
-				MidiEvent clone = malloc(sizeof(*clone));
-				*clone = *rec;
-				clone -> time = t;
-				insert_event_sorted(result, clone);
-				 
-			}
-		 }
-		 
-		 }
-	}
-}
 	return result;
 }
 
 void state_update(State state, KeyState ks, double elapsed_time) {
-	// Προς υλοποίηση
+	assert(state);
+	assert(ks);
+	assert(elapsed_time >= 0);
+
+	//Το spacebar λειτουργεί σαν pause/resume και βγάζει από game over
+	if (ks -> space) {
+		if (state -> info.paused || state -> info.game_over){
+			state -> info.paused = false;
+			state -> info.game_over = false;
+		}
+		else state -> info.paused = true;
+	}
+
+	// Το update τρέχει μόνο όταν το παιχνίδι μετράει χρόνο
+	bool process_frame = !state -> info.paused && !state -> info.game_over;
+
+	// Σε pause επιτρέπουμε ένα μόνο frame για step-by-step ενημέρωση
+	if (state -> info.paused && ks -> n){
+		process_frame = true;
+	}
+
+	if (!process_frame) return;
+
+	// Κρατάμε τον προηγούμενο χρόνο για να πιάσουμε crossing στο clip_end
+	double previous_time = state->info.time;
+	
+	state -> info.time += elapsed_time;
+
+	// Κάνουμε clamp στη συνολική διάρκεια για να μη βγούμε εκτός timeline
+	// και να κλειδώσει σωστά το game over 
+	double total_duration = state_total_duration(state);
+	if (state -> info.time >= total_duration){
+		state -> info.time = total_duration;
+		state -> info.game_over = true;
+		state -> info.paused = true;
+	}
+
+	Clip active_clip = vector_get_at(state -> clips, state -> recording_index);
+	double clip_start = active_clip->start;
+	double clip_end = clip_start + active_clip->duration;
+
+	if (state->info.time >= clip_start && state->info.time <= clip_end){
+		for (int key = 0; key < 128; key++){
+			if (ks->changed_keys[key] < 0) continue;
+		
+			MidiEvent event = malloc(sizeof(*event));
+			event->type = MIDI_NOTE;
+			event->time = state->info.time;
+			event->channel = active_clip->channel;
+			event->key = (uint8_t)key; // MIDI keys είναι 8-bit (0-127)
+			event->velocity = (uint8_t)ks->changed_keys[key];
+
+			list_insert_next(active_clip->recorded, list_last(active_clip->recorded), event);
+		}
+	}
+
+	// Όταν κλείνει το clip
+	// παράγουμε τα loop events ώστε το playback να έρχεται από τη midi_events
+	if (previous_time < clip_end && state->info.time >= clip_end){
+
+		// Κλείνουμε όσα πλήκτρα ειναι ακομα πατημενα για να μην μεινουν κολλημενες νότες
+		for (int note = 0; note < 128; note++){
+			if(ks->active_keys[note] > 0){
+				MidiEvent off = malloc(sizeof(*off));
+				off->type = MIDI_NOTE;
+				off->time = clip_end;
+				off->channel = active_clip->channel;
+				off->key = (uint8_t)note;
+				off->velocity = 0;
+
+				list_insert_next(active_clip->recorded, list_last(active_clip->recorded), off);
+			}
+		}  
+
+		if (active_clip->duration > 0){
+			for(ListNode pnode = list_first(active_clip->plays);
+				pnode != LIST_EOF;
+				pnode = list_next(active_clip->plays, pnode)) {
+				ClipPlay play = list_node_value(active_clip->plays, pnode);
+				double play_end = play->start + play->duration;
+				
+
+				for(ListNode rnode = list_first(active_clip->recorded);
+					rnode != LIST_EOF;
+					rnode = list_next(active_clip->recorded, rnode)) {
+						MidiEvent rec = list_node_value(active_clip->recorded, rnode);
+						double rel = rec->time - clip_start;
+					
+
+					if (rel < 0 || rel > active_clip->duration) continue;
+
+					for (double offset = 0;
+						 offset < play->duration;
+						 offset += active_clip->duration) {
+						double t = play->start + rel + offset;
+						if (t > play_end) break;
+
+						MidiEvent clone = malloc(sizeof(*clone));
+						*clone = *rec;
+						clone->time = t;
+						insert_event_sorted(state->midi_events, clone);
+					}
+				}
+			}
+		}
+		if (state->recording_index < (uint)(vector_size(state->clips) - 1))
+			state->recording_index++;
+			
+	}
+
 }
 
 // Καθαριζει οσα δεσμευει το state_create
