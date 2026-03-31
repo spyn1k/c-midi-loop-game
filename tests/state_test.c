@@ -54,6 +54,7 @@ void test_state_basic_functions() {
 	state_destroy(state);
 }
 
+// control-flow του παιχνιδιού (pause/resume, freeze + frame-step με n etc.)
 void test_state_update() {
 	State state = state_create("test.mid");
 	TEST_ASSERT(state != NULL);
@@ -80,6 +81,7 @@ void test_state_update() {
 	state_update(state, &ks, 0.1);
 	TEST_ASSERT(double_equal(state_info(state)->time, t1));
 
+	// Σε pause το n προχωράει ακριβώς ένα frame (frame-step)
 	ks.n = true;
 	state_update(state, &ks, 0.1);
 	ks.n = false;
@@ -155,6 +157,83 @@ list_destroy(events);
 state_destroy(state);
 }
 
+void test_state_clip_recording_looping_basic(){
+State state = state_create("test.mid");
+TEST_ASSERT(state != NULL);
+
+struct key_state ks = empty_key_state();
+
+int key = 36;
+int first_channel = state_playing_channel(state);
+
+ks.space = true;
+state_update(state, &ks, 0.0);
+ks.space = false;
+
+bool note_on_sent = false;
+bool note_off_sent = false;
+bool channel_changed = false;
+
+// Τρέχουμε simulation μέχρι να περάσει το πρώτο clip ώστε
+// να επιβεβαιώσουμε recording και μετάβαση στο επόμενο clip
+for (int step = 0; step < 800 && !state_info(state)->game_over; step++) {
+    memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+
+    if (state_playing_channel(state) == first_channel) {
+        if (step % 20 == 0) {
+            ks.changed_keys[key] = 100;
+            ks.active_keys[key] = 100;
+            note_on_sent = true;
+        } else if (step % 20 == 10) {
+            ks.changed_keys[key] = 0;
+            ks.active_keys[key] = 0;
+            note_off_sent = true;
+        }
+    }
+
+    state_update(state, &ks, 0.05);
+
+    if (state_playing_channel(state) != first_channel) {
+        channel_changed = true;
+        break;
+    }
+}
+
+TEST_ASSERT(note_on_sent);
+TEST_ASSERT(note_off_sent);
+TEST_ASSERT(channel_changed || state_info(state)->game_over);
+
+memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+memset(ks.active_keys, 0, sizeof(ks.active_keys));
+
+// Τρέχουμε μέχρι game over ώστε να έχουν περάσει και τα play segments
+for (int step = 0; step < 2000 && !state_info(state)->game_over; step++) {
+    state_update(state, &ks, 0.05);
+}
+
+List events = state_playback_events(state, state_total_duration(state));
+TEST_ASSERT(events != NULL);
+
+int on_count = 0;
+int off_count = 0;
+
+for (ListNode node = list_first(events); node != LIST_EOF; node = list_next(events, node)) {
+    MidiEvent ev = list_node_value(events, node);
+    if (ev->type == MIDI_NOTE && ev->key == key) {
+        if (ev->velocity == 0)
+            off_count++;
+        else
+            on_count++;
+    }
+}
+
+TEST_ASSERT(on_count > 0);
+TEST_ASSERT(off_count > 0);
+
+list_destroy(events);
+state_destroy(state);
+}
+
 // Λίστα με όλα τα tests προς εκτέλεση
 TEST_LIST = {
 	{ "test_state_create", test_state_create },
@@ -162,5 +241,6 @@ TEST_LIST = {
 	{ "test_state_update", test_state_update },
 	{ "test_state_displayed_notes_basic", test_state_displayed_notes_basic },
 	{ "test_state_playback_events_basic", test_state_playback_events_basic },
+	{ "test_state_clip_recording_looping_basic", test_state_clip_recording_looping_basic },
 	{ NULL, NULL } // τερματίζουμε τη λίστα με NULL
 };
