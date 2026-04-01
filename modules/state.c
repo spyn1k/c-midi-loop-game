@@ -20,6 +20,8 @@ struct state {
 	List midi_events;        // MIDI events προς αναπαραγωγή
 	Vector clips;            // Clip προς ηχογράφηση
 	uint recording_index;    // index του τρέχοντος (ή επόμενου) clip
+	bool space_was_down;	 // Για ανίχνευση rising edge του space
+	bool n_was_down;		 // Για ανίχνευση rising edge του n
 };
 
 // Τμήμα του τραγουδιού στο οποίο υπάρχει marker "rec" και ο χρήστης πρέπει να
@@ -139,6 +141,8 @@ State state_create(String midi_file) {
 	state->info.score = 0.0;
 	state->info.time = 0.0;
 	state->info.level = 1;
+	state->space_was_down = false;
+	state->n_was_down = false;
 
 	state->midi_file = NULL;
 	state->midi_events = list_create(free);
@@ -215,6 +219,7 @@ List state_displayed_notes(State state, double time_window) {
 		// Κραταμε μόνο NOTE events του ενεργού channel
 		// στο παράθυρο [current_time, window_end] και εντός [clip_start, clip_end].
 		if (event -> type == MIDI_NOTE &&
+			event -> velocity > 0 &&
 			event -> channel == active_clip -> channel &&
 			event -> time >= current_time &&
 			event -> time <= window_end &&
@@ -282,8 +287,15 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 	assert(ks);
 	assert(elapsed_time >= 0);
 
+	// Edge-trigger μόνο στο πάτημα και όχι όσο είναι κρατημένο
+	bool space_pressed = ks->space && !state->space_was_down;
+	bool n_pressed = ks->n && !state->n_was_down;
+
+	state->space_was_down = ks->space;
+	state->n_was_down = ks->n;
+
 	//Το spacebar λειτουργεί σαν pause/resume και βγάζει από game over
-	if (ks -> space) {
+	if (space_pressed) {
 		if (state -> info.paused || state -> info.game_over){
 			state -> info.paused = false;
 			state -> info.game_over = false;
@@ -295,7 +307,7 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 	bool process_frame = !state -> info.paused && !state -> info.game_over;
 
 	// Σε pause επιτρέπουμε ένα μόνο frame για step-by-step ενημέρωση
-	if (state -> info.paused && ks -> n){
+	if (state -> info.paused && n_pressed){
 		process_frame = true;
 	}
 
