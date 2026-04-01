@@ -234,6 +234,79 @@ list_destroy(events);
 state_destroy(state);
 }
 
+void test_state_no_play_results_in_zero_score() {
+	State state = state_create("test.mid");
+	TEST_ASSERT(state != NULL);
+
+	struct key_state ks = empty_key_state();
+	ks.space = true;
+	state_update(state, &ks, 0.0);
+	ks.space = false;
+
+	for (int step = 0; step < 5000 && !state_info(state)->game_over; step++) {
+		memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+		state_update(state, &ks, 0.01);
+	}
+
+	TEST_ASSERT(state_info(state)->game_over);
+	TEST_ASSERT(double_equal(state_info(state)->score, 0.0));
+	TEST_ASSERT(double_equal(state_info(state)->accuracy, 0.0));
+
+	state_destroy(state);
+}
+
+void test_state_matching_note_increases_score() {
+	State state = state_create("test.mid");
+	TEST_ASSERT(state != NULL);
+
+	struct key_state ks = empty_key_state();
+	ks.space = true;
+	state_update(state, &ks, 0.0);
+	ks.space = false;
+
+	List shown = state_displayed_notes(state, 10.0);
+	TEST_ASSERT(shown != NULL);
+	TEST_ASSERT(list_first(shown) != LIST_EOF);
+
+	// Χρησιμοποιούμε πραγματική νότα που ζητά το παιχνίδι για να πετύχουμε predetermined match
+	MidiEvent first = list_node_value(shown, list_first(shown));
+	double target_time = first->time;
+	uint8_t key = first->key;
+	uint8_t velocity = first->velocity;
+	list_destroy(shown);
+
+	while (state_info(state)->time + 0.01 < target_time && !state_info(state)->game_over) {
+		memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+		state_update(state, &ks, 0.01);
+	}
+
+	memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+	double dt = target_time - state_info(state)->time;
+	if (dt < 0)
+		dt = 0;
+	ks.changed_keys[key] = (char)velocity;
+	ks.active_keys[key] = (char)velocity;
+	state_update(state, &ks, dt);
+
+	memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+	ks.changed_keys[key] = 0;
+	ks.active_keys[key] = 0;
+	state_update(state, &ks, 0.05);
+
+	int initial_channel = state_playing_channel(state);
+	for (int step = 0; step < 2000 && !state_info(state)->game_over; step++) {
+		memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+		state_update(state, &ks, 0.01);
+		if (state_playing_channel(state) != initial_channel)
+			break;
+	}
+
+	TEST_ASSERT(state_info(state)->score > 0.0);
+	TEST_ASSERT(state_info(state)->accuracy > 0.0);
+
+	state_destroy(state);
+}
+
 // Λίστα με όλα τα tests προς εκτέλεση
 TEST_LIST = {
 	{ "test_state_create", test_state_create },
@@ -242,5 +315,7 @@ TEST_LIST = {
 	{ "test_state_displayed_notes_basic", test_state_displayed_notes_basic },
 	{ "test_state_playback_events_basic", test_state_playback_events_basic },
 	{ "test_state_clip_recording_looping_basic", test_state_clip_recording_looping_basic },
+	{ "test_state_no_play_results_in_zero_score", test_state_no_play_results_in_zero_score },
+	{ "test_state_matching_note_increases_score", test_state_matching_note_increases_score },
 	{ NULL, NULL } // τερματίζουμε τη λίστα με NULL
 };
