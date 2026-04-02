@@ -24,6 +24,7 @@ struct state {
 	bool space_was_down;	 // Για ανίχνευση rising edge του space
 	bool n_was_down;		 // Για ανίχνευση rising edge του n
 	int evaluated_clips;
+	Vector clip_note_index;     // Για κάθε clip κρατάμε ξεχωριστό index με τα relevant note-on events
 };
 
 // Τμήμα του τραγουδιού στο οποίο υπάρχει marker "rec" και ο χρήστης πρέπει να
@@ -89,9 +90,9 @@ static void destroy_clip(Pointer value) {
 
 // Βρίσκει και επιστρέφει ένα clip με βάση το όνομά του, NULL αν δεν υπάρχει.
 static Clip find_clip_by_name(State state, String clip_name) {
-	for (int ci = 0; ci < vector_size(state->clips); ci++) {
-		Clip clip = vector_get_at(state->clips, ci);
-		if (strcmp(clip->name, clip_name) == 0)
+	for (int clip_index = 0; clip_index < vector_size(state->clips); clip_index++) {
+		Clip clip = vector_get_at(state->clips, clip_index);
+			if (strcmp(clip->name, clip_name) == 0)
 			return clip;
 	}
 	return NULL;
@@ -110,7 +111,6 @@ static MidiEvent clone_midi_event(MidiEvent event) {
 }
 
 static void clear_list(List list) {
-	// Θέλουμε reset του ίδιου List instance χωρίς νέο allocate
 	while (list_first(list) != LIST_EOF)
 		list_remove_next(list, LIST_BOF);
 }
@@ -223,6 +223,7 @@ static List clip_song_notes(State state, Clip clip){
 }
 
 static void update_state_accuracy(State state, Clip clip){
+	// Κλωνοποιούμε τα song notes ώστε να τα διαγράφουμε όπως ταιριάζουμε (κάθε note μία φορά)
 	List song_on_list = clip_song_notes(state, clip);
 	int song_on_count = list_size(song_on_list);
 	int played_on_count = 0;
@@ -273,14 +274,16 @@ static void update_state_accuracy(State state, Clip clip){
 			// Κάθε note του τραγουδιού πρέπει να μετρήσει το πολύ μία φορά
 		}
 
-	int denom = (song_on_count > played_on_count) ? song_on_count : played_on_count;
+	// Χρησιμοποιούμε το μέγιστο των δύο για normalization
+	int normalization_count = (song_on_count > played_on_count) ? song_on_count : played_on_count;
 	clip->score = clip_score;
-	clip->accuracy = (denom > 0) ? clip_score / denom : 0.0;
+	clip->accuracy = (normalization_count > 0) ? clip_score / normalization_count : 0.0;
 
 	if (!clip->evaluated) {
 		state->info.score += clip->score;
 		state->evaluated_clips++;
 
+		// Ενημερώνουμε τον κυλιόμενο μέσο όρο αποδοτικά χωρίς να χρειάζεται ο τελικός υπολογισμός
 		double prev_total = state->info.accuracy * (state->evaluated_clips - 1);
 		state->info.accuracy = (prev_total + clip->accuracy) / state->evaluated_clips;
 		// Το global accuracy είναι μέσος όρος των ολοκληρωμένων clips
@@ -289,18 +292,55 @@ static void update_state_accuracy(State state, Clip clip){
 
 	list_destroy(song_on_list);
 }
-	
+
+static void clip_index_build(State state, Clip clip) {
+	// Δεν κάνουμε destroy στα στοιχεία του inner vector γιατί δείχνουν σε events του midi_file
+	// Χρησιμοποιούμε pointers για να εξοικονομήση μνήμης 
+	Vector clip_notes = vector_create(0, NULL);
+	double clip_start = clip->start;
+	double clip_end = clip_start + clip->duration;
+
+	// Index ανά clip ώστε να αποφεύγουμε full scan σε κάθε frame.
+	for (ListNode node = list_first(state->midi_file->events);
+		 node != LIST_EOF;
+		 node = list_next(state->midi_file->events, node)) {
+		MidiEvent event = list_node_value(state->midi_file->events, node);
+
+		if (event->type != MIDI_NOTE || event->velocity == 0)
+			continue;
+		if (event->channel != clip->channel)
+			continue;
+		if (event->time < clip_start || event->time > clip_end)
+			continue;
+
+		// Κρατάμε pointer (όχι clone) για να είναι φθηνό το index σε μνήμη
+		vector_insert_last(clip_notes, event);
+	}
+
+	// Ένα inner vector ανά clip στην ίδια σειρά με το state->clips
+	vector_insert_last(state->clip_note_index, clip_notes);
+}
 
 // Αντιγράφει στο state->midi_events όλα τα PROGRAM_CHANGE (αλλαγή οργάνου) και
 // CONTROL_CHANGE (έλεγχος volume, modulation, sustain, κλπ), ώστε να είναι
 // έτοιμα για αναπαραγωγή μαζί με τις ηχογραφημένες νότες. 
 static void append_song_control_events(State state) {
+	// Τα control/program events πρέπει να προηγηθούν ώστε το synth να είναι σωστά ρυθμισμένο πριν παίξουν οι νότες
 	for (ListNode node = list_first(state->midi_file->events); node != LIST_EOF; node = list_next(state->midi_file->events, node)) {
 		MidiEvent event = list_node_value(state->midi_file->events, node);
 		if (event->type == MIDI_CONTROL_CHANGE || event->type == MIDI_PROGRAM_CHANGE) {
 			MidiEvent clone = clone_midi_event(event);
 			list_insert_next(state->midi_events, list_last(state->midi_events), clone);
 		}
+	}
+}
+
+// Καταστρέφει ένα inner vector χωρίς να αγγίζει τα στοιχεία (pointers είναι)
+static void destroy_inner_vector(Pointer value) {
+	Vector inner = (Vector)value;
+	if (inner != NULL) {
+		vector_set_destroy_value(inner, NULL);
+		vector_destroy(inner);
 	}
 }
 
@@ -359,6 +399,13 @@ State state_create(String midi_file) {
 	assert(vector_size(state->clips) > 0);
 	state->recording_index = 0;
 
+	// Φτιάχνουμε ένα index ανά clip ώστε αργότερα να βρίσκουμε άμεσα μόνο τα notes που μας ενδιαφέρουν
+	state->clip_note_index = vector_create(0, destroy_inner_vector);
+	for (int i = 0; i < vector_size(state->clips); i++) {
+		Clip clip = vector_get_at(state->clips, i);
+		clip_index_build(state, clip);
+	}
+
 	list_destroy(state->midi_events);
 	state->midi_events = list_create(free);
 	append_song_control_events(state);
@@ -399,44 +446,49 @@ double state_total_duration(State state) {
 	return state -> midi_file -> duration;
 }
 
+// Επιστρέφει το πρώτο index i ώστε notes[i]->time >= target_time
+static int lower_bound_note_time(Vector notes, double target_time) {
+	int left = 0;
+	int right = vector_size(notes);
+
+	while (left < right) {
+		int middle_index = left + (right - left) / 2;  // Αποφεύγουμε integer overflow
+		MidiEvent middle_event = vector_get_at(notes, middle_index);
+
+		if (middle_event->time < target_time)
+			left = middle_index + 1;
+		else
+			right = middle_index;
+	}
+
+	return left;
+}
+
 List state_displayed_notes(State state, double time_window) {
 	assert(state != NULL);
 	assert(time_window >= 0);
 	double current_time = state -> info.time;
 	double window_end = current_time + time_window;
 	assert(state -> recording_index < vector_size(state -> clips));
-	// Γιατί αυτο ειναι το τρεχόν segment του παίκτη
 	Clip active_clip = vector_get_at(state -> clips, state -> recording_index);
-	double clip_start = active_clip -> start;
-	double clip_end = clip_start + active_clip -> duration;
+	double clip_end = active_clip->start + active_clip->duration;
+	// Ερώτηση στο per-clip index αντί για full scan του midi_file - O(log M) για αναζήτηση + O(K) για σάρωση
+	Vector clip_notes = vector_get_at(state->clip_note_index, state->recording_index);
 	
-	// Δημιουργούμε νεα λιστα ωστε ο caller να εχει πληρες ownership
 	List result = list_create(free);
+	double search_end = window_end < clip_end ? window_end : clip_end;
 
-	// Η Διάσχηση γινεται σε χρονική σειρά
-	// αρα η result ειναι ήδη ταξινομημενη  
-	for (ListNode node = list_first(state -> midi_file -> events);
-		 node != LIST_EOF;
-		 node = list_next(state -> midi_file -> events, node)){
+	int first_visible_note_index = lower_bound_note_time(clip_notes, current_time);
+	for (int visible_note_counter = first_visible_note_index; visible_note_counter < vector_size(clip_notes); visible_note_counter++) {
+		MidiEvent event = vector_get_at(clip_notes, visible_note_counter);
+		if (event->time > search_end)
+			break;
 
-		MidiEvent event = list_node_value(state -> midi_file -> events, node);
-		
-		// Κραταμε μόνο NOTE events του ενεργού channel
-		// στο παράθυρο [current_time, window_end] και εντός [clip_start, clip_end].
-		if (event -> type == MIDI_NOTE &&
-			event -> velocity > 0 &&
-			event -> channel == active_clip -> channel &&
-			event -> time >= current_time &&
-			event -> time <= window_end &&
-			event -> time >= clip_start &&
-			event -> time <= clip_end){
-			
-				// Κάνουμε clone κάθε για να μην εξαρταται το result απτο source list
-				MidiEvent clone = malloc(sizeof(*clone));
-				*clone = *event;
-				list_insert_next(result,list_last(result), clone);
-		}
+		MidiEvent clone = malloc(sizeof(*clone));
+		*clone = *event;
+		list_insert_next(result, list_last(result), clone);
 	}
+
 	return result;
 }
 
@@ -533,6 +585,7 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 	double clip_end = clip_start + active_clip->duration;
 
 	if (state->info.time >= clip_start && state->info.time <= clip_end){
+		// Καταγραφή μόνο των πλήκτρων που άλλαξαν
 		for (int key = 0; key < 128; key++){
 			if (ks->changed_keys[key] < 0) continue;
 		
@@ -566,8 +619,8 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 		}  
 
 		update_state_accuracy(state, active_clip);
+		
 		// Πρώτα κάνουμε scoring/correction και μετά παράγουμε loop playback events
-
 		if (active_clip->duration > 0){
 			for(ListNode pnode = list_first(active_clip->plays);
 				pnode != LIST_EOF;
@@ -580,15 +633,15 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 					rnode != LIST_EOF;
 					rnode = list_next(active_clip->recorded, rnode)) {
 						MidiEvent rec = list_node_value(active_clip->recorded, rnode);
-						double rel = rec->time - clip_start;
+						double relative_time = rec->time - clip_start;
 					
 
-					if (rel < 0 || rel > active_clip->duration) continue;
+					if (relative_time < 0 || relative_time > active_clip->duration) continue;
 
 					for (double offset = 0;
 						 offset < play->duration;
 						 offset += active_clip->duration) {
-						double t = play->start + rel + offset;
+						double t = play->start + relative_time + offset;
 						if (t > play_end) break;
 
 						MidiEvent clone = malloc(sizeof(*clone));
@@ -627,14 +680,21 @@ void state_destroy(State state) {
     if (state == NULL)
         return; // δεν εχουμε κάτι να καθαρίσουμε
 
-    if (state->midi_events != NULL)
+    if (state->midi_events != NULL) {
         list_destroy(state->midi_events);
+	}
 
-    if (state->clips != NULL)
+    if (state->clips != NULL){
         vector_destroy(state->clips);
+	}
 
-    if (state->midi_file != NULL)
+    if (state->clip_note_index != NULL){
+        vector_destroy(state->clip_note_index);
+	}
+
+    if (state->midi_file != NULL) {
         k08midi_file_destroy(state->midi_file);
-
-    free(state);
+	}
+	
+	free(state);
 }
