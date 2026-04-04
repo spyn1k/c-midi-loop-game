@@ -23,7 +23,6 @@ struct state {
 	uint recording_index;    // index του τρέχοντος (ή επόμενου) clip
 	bool space_was_down;	 // Για ανίχνευση rising edge του space
 	bool n_was_down;		 // Για ανίχνευση rising edge του n
-	int evaluated_clips;
 	Vector clip_note_index;     // Για κάθε clip κρατάμε ξεχωριστό index με τα relevant note-on events
 };
 
@@ -41,7 +40,6 @@ typedef struct clip {
 	List plays;     	// Λίστα με τα σημεία αναπαραγωγής του clip (τύπος ClipPlay)
 	double score;
 	double accuracy;
-	bool evaluated;
 }* Clip;
 
 // Τμήμα αναπαραγωγής ενός clip, που προκύπτει από τα "play" markers.
@@ -80,7 +78,6 @@ static Clip create_clip(State state, String name, int channel, double start, dou
 	assert(clip->plays != NULL);
 	clip->score = 0.0;
 	clip->accuracy = 0.0;
-	clip->evaluated = false;
 	return clip;
 }
 
@@ -219,14 +216,12 @@ static void reset_for_new_level(State state) {
 	state->recording_index = 0;
 	state->space_was_down = false;
 	state->n_was_down = false;
-	state->evaluated_clips = 0;
 
 	for (int i = 0; i < vector_size(state->clips); i++) {
 		Clip clip = vector_get_at(state->clips, i);
 		clear_list(clip->recorded);
 		clip->score = 0.0;
 		clip->accuracy = 0.0;
-		clip->evaluated = false;
 	}
 
 	// Πρέπει να ξαναμπούν μόνο τα control/program events ώστε το νέο run να ξεκινά με σωστό synth state
@@ -243,14 +238,12 @@ static void reset_for_restart(State state) {
 	state->recording_index = 0;
 	state->space_was_down = false;
 	state->n_was_down = false;
-	state->evaluated_clips = 0;
 
 	for (int i = 0; i < vector_size(state->clips); i++) {
 		Clip clip = vector_get_at(state->clips, i);
 		clear_list(clip->recorded);
 		clip->score = 0.0;
 		clip->accuracy = 0.0;
-		clip->evaluated = false;
 	}
 
 	clear_list(state->midi_events);
@@ -453,7 +446,6 @@ State state_create(String midi_file) {
 	state->info.level = 1;
 	state->space_was_down = false;
 	state->n_was_down = false;
-	state->evaluated_clips = 0;
 
 	state->midi_file = NULL;
 	state->midi_events = list_create(free);
@@ -712,7 +704,6 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 		emit_note_off_for_held_keys(active_clip, ks, clip_end);
 
 		update_state_accuracy(state, active_clip);
-		active_clip->evaluated = true;
 		
 		// Το loop χτίζεται από corrected events ώστε οι επαναλήψεις να μένουν μουσικά σταθερές
 		// Πρώτα κάνουμε scoring/correction και μετά παράγουμε loop playback events

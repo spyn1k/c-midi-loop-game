@@ -12,10 +12,12 @@ static int ui_midi_map[12];
 static int ui_map_channel = -1;
 static bool ui_map_ready = false;
 
-// Tιμές που επηρεάζουν μόνο εμφάνιση/feedback
+// Tιμές που επηρεάζουν μόνο εμφάνιση/feedback.
+// Κρατάμε μεγαλύτερο lookahead για να μένει πιο σταθερό το mapping μέσα στο ίδιο phrase.
 #define UI_MAP_LOOKAHEAD_SEC 2.0
 #define NOTE_DISPLAY_WINDOW_SEC 4.0
 #define HIT_ZONE_DISTANCE_PX 26.0f
+#define FEEDBACK_ZONE_DISTANCE_PX 10.0f
 
 static const int PC_KEYS[12] = {
     KEY_A, KEY_W, KEY_S, KEY_E, KEY_D, KEY_F,
@@ -37,6 +39,8 @@ static float keyboard_top_y(int screen_h) {
 }
 
 static void fill_default_midi_map_for_channel(int channel, int midi_map[12]) {
+    // Ξεκινάμε πάντα από fallback map ώστε το παιχνίδι να έχει playable input
+    // ακόμα κι όταν το ορατό μέρος του τραγουδιού δεν δίνει αρκετές νότες
     if (channel == 9) {
         const int drum_map[12] = {
             36, 38, 40, 41, 42, 43,
@@ -86,6 +90,8 @@ static void build_live_midi_map(State state, int midi_map[12]) {
 static void update_ui_cached_map(State state) {
     int channel = state_playing_channel(state);
 
+    // Αλλάζουμε το UI map μόνο όταν αλλάζει το channel για να μη μετακινούνται
+    // οι lane-to-key αντιστοιχίες όσο ο παίκτης παίζει το ίδιο section
     if (!ui_map_ready || channel != ui_map_channel) {
         build_live_midi_map(state, ui_midi_map);
         ui_map_channel = channel;
@@ -253,6 +259,7 @@ static void draw_full_keyboard(int screen_w, int screen_h, int midi_map[12]) {
 
     DrawRectangle(0, (int)keyboard_top - 8, screen_w, (int)white_h + 8, Fade(LIGHTGRAY, 0.25f));
 
+    // Το background δίνει ξεκάθαρο οπτικό διαχωρισμό ανάμεσα στα white και black keys
     for (int key = 21; key <= 108; key++) {
         if (midi_is_black_key(key))
             continue;
@@ -302,6 +309,7 @@ static void draw_full_keyboard(int screen_w, int screen_h, int midi_map[12]) {
         DrawRectangleLines((int)(x - 1.0f), (int)keyboard_top, (int)black_w + 2, (int)black_h, BLACK);
 
         if (mapped_index >= 0) {
+            // Τα black key labels είναι μικρότερα γιατί το διαθέσιμο ύψος είναι στενότερο
             int label_size = 18;
             int name_size = 13;
             int label_w = MeasureText(PC_LABELS[mapped_index], label_size);
@@ -458,6 +466,19 @@ void interface_draw_frame(State state) {
          ClearBackground(RAYWHITE);
 
         float hit_y = keyboard_top_y(screen_h) + 2.0f;
+
+        // Lane guides για να φαίνεται καθαρά πού κατεβαίνει κάθε mapped πλήκτρο.
+        float lane_key_w = white_key_width(screen_w);
+        for (int i = 0; i < 12; i++) {
+            int lane_key = ui_midi_map[i];
+            float lane_x = note_key_to_x(lane_key, screen_w);
+            float lane_w = midi_is_black_key(lane_key) ? lane_key_w * 0.56f : lane_key_w * 0.84f;
+            Color lane_color = (i % 2 == 0) ? Fade(LIGHTGRAY, 0.18f) : Fade(LIGHTGRAY, 0.10f);
+            DrawRectangle((int)(lane_x - lane_w / 2.0f), 80, (int)lane_w, (int)(hit_y - 80.0f), lane_color);
+        }
+
+        // Ευδιάκριτη «ζώνη χτυπήματος» πάνω από τα tiles.
+        DrawRectangle(0, (int)hit_y - 8, screen_w, 16, Fade(GOLD, 0.12f));
         DrawLine(0, (int)hit_y, screen_w, (int)hit_y, BLACK);
         DrawLine(0, (int)hit_y + 1, screen_w, (int)hit_y + 1, Fade(RAYWHITE, 0.8f));
 
@@ -476,8 +497,9 @@ void interface_draw_frame(State state) {
             float x = note_key_to_x(draw_key, screen_w);
             float y = note_time_to_y(note->time, info->time, display_window, hit_y);
 
-            float note_w = 18.0f + (float)note->velocity * 0.08f;
-            float note_h = 42.0f + (float)note->velocity * 0.10f;
+            float key_w = white_key_width(screen_w);
+            float note_w = midi_is_black_key(draw_key) ? key_w * 0.56f : key_w * 0.84f;
+            float note_h = 28.0f;
             float distance = y - hit_y;
             if (distance < 0)
                 distance = -distance;
@@ -485,10 +507,11 @@ void interface_draw_frame(State state) {
             bool in_hit_zone = distance < HIT_ZONE_DISTANCE_PX;
             if (in_hit_zone) {
                 note_w += 2.0f;
-                note_h += 8.0f;
+                note_h += 4.0f;
             }
 
-            Color c = (note->channel == 9) ? ORANGE : BLUE;
+            // Διαφορετικό χρώμα ανά target για πιο άμεση αναγνωσιμότητα
+            Color c = midi_is_black_key(draw_key) ? ORANGE : BLUE;
             if (in_hit_zone)
                 c = GOLD;
 
@@ -498,12 +521,14 @@ void interface_draw_frame(State state) {
             DrawRectangle(draw_x, draw_y, (int)note_w, (int)note_h, c);
             DrawRectangleLines(draw_x, draw_y, (int)note_w, (int)note_h, BLACK);
 
-            if (in_hit_zone) {
+            if (in_hit_zone && distance <= FEEDBACK_ZONE_DISTANCE_PX) {
+                // Δείχνουμε feedback μόνο μέσα στο hit zone ώστε να μην εμφανίζεται
+                // μήνυμα πολύ νωρίς πριν η νότα φτάσει στο σημείο χτυπήματος
                 const char* feedback = correct_key_down ? "GOOD" : "MISS";
                 int feedback_size = 18;
                 int feedback_w = MeasureText(feedback, feedback_size);
                 int feedback_x = (int)(x - feedback_w / 2.0f);
-                int feedback_y = draw_y - 24;
+                int feedback_y = (int)hit_y - 26;
 
                 DrawText(feedback, feedback_x, feedback_y, feedback_size, correct_key_down ? DARKGREEN : RED);
             }
