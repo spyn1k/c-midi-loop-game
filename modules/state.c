@@ -59,6 +59,7 @@ typedef struct clip_play {
 // Δημιουργεί και επιστρέφει ένα σημείο αναπαραγωγής clip
 static ClipPlay create_clip_play(double start, double duration) {
 	ClipPlay play = malloc(sizeof(*play));
+	assert(play != NULL);
 	play->start = start;
 	play->duration = duration;
 	return play;
@@ -67,12 +68,16 @@ static ClipPlay create_clip_play(double start, double duration) {
 // Δημιουργεί και επιστρέφει ένα clip
 static Clip create_clip(State state, String name, int channel, double start, double duration) {
 	Clip clip = malloc(sizeof(*clip));
+	assert(clip != NULL);
 	clip->name = strdup(name);
+	assert(clip->name != NULL);
 	clip->channel = channel;
 	clip->start = start;
 	clip->duration = duration;
 	clip->recorded = list_create(free);
+	assert(clip->recorded != NULL);
 	clip->plays = list_create(free);
+	assert(clip->plays != NULL);
 	clip->score = 0.0;
 	clip->accuracy = 0.0;
 	clip->evaluated = false;
@@ -116,6 +121,7 @@ static void clear_list(List list) {
 }
 
 static MidiEvent find_note_off_after(List events, MidiEvent note_on, double clip_end) {
+	// Σταματάμε στο clip_end για να μη μαζεύουμε note_off από άλλο loop
 	for (ListNode node = list_first(events); node != LIST_EOF; node = list_next(events, node)) {
 		MidiEvent event = list_node_value(events, node);
 
@@ -132,6 +138,17 @@ static MidiEvent find_note_off_after(List events, MidiEvent note_on, double clip
 	return NULL;
 }
 
+// Ξεχωριστός κανονας match για πιο καθαρο scoring loop
+// Match οταν channel/key ειναι ιδια και |dt| <= MATCH_WINDOW_SEC
+static bool notes_match_in_window(MidiEvent song_on, MidiEvent played_on) {
+	if (song_on->channel != played_on->channel)
+		return false;
+	if (song_on->key != played_on->key)
+		return false;
+
+	return fabs(song_on->time - played_on->time) <= MATCH_WINDOW_SEC;
+}
+
 static bool find_first_song_match_node(List song_on_list, MidiEvent played_on, ListNode* prev_out, ListNode* node_out) {
 	ListNode prev = LIST_BOF;
 
@@ -140,13 +157,9 @@ static bool find_first_song_match_node(List song_on_list, MidiEvent played_on, L
 		 node = list_next(song_on_list, node)) {
 		MidiEvent song_on = list_node_value(song_on_list, node);
 
-		if (song_on->channel != played_on->channel || song_on->key != played_on->key) {
-			prev = node;
-			continue;
-		}
-
-		if (fabs(song_on->time - played_on->time) <= MATCH_WINDOW_SEC) {
-			// Δεχόμαστε μικρό timing λάθος ώστε το gameplay να μην είναι υπερβολικά αυστηρό
+		if (notes_match_in_window(song_on, played_on)) {
+			// Κρατάμε και prev/node ώστε αργότερα να αφαιρέσουμε το matched note
+			// με list_remove_next σε O(1) χωρίς δεύτερη αναζήτηση
 			*prev_out = prev;
 			*node_out = node;
 			return true;
@@ -158,8 +171,37 @@ static bool find_first_song_match_node(List song_on_list, MidiEvent played_on, L
 	return false;
 }
 
+
+static bool clip_has_recorded_events(Clip clip) {
+	return list_first(clip->recorded) != LIST_EOF;
+}
+
+static void refresh_live_totals(State state) {
+	// Κάνουμε live άθροιση για να ενημερώνεται άμεσα το HUD χωρίς να περιμένουμε το τέλος.
+	double total_score = 0.0;
+	double total_accuracy = 0.0;
+	int clip_count = 0;
+
+	for (int i = 0; i < vector_size(state->clips); i++) {
+		Clip clip = vector_get_at(state->clips, i);
+
+		if (i < (int)state->recording_index || clip_has_recorded_events(clip)) {
+			total_score += clip->score;
+			total_accuracy += clip->accuracy;
+			clip_count++;
+		}
+	}
+
+	state->info.score = total_score;
+	if (clip_count > 0)
+		state->info.accuracy = total_accuracy / clip_count;
+	else
+		state->info.accuracy = 0.0;
+}
+
 static double required_accuracy_for_level(int level) {
 	// Το threshold ανεβαίνει σταδιακά για απλή δυσκολία ανά level
+	// Βάζουμε cap για να παραμένει απαιτητικό αλλά εφικτό
 	double threshold = 0.55 + 0.03 * (level - 1);
 	if (threshold > 0.85)
 		threshold = 0.85;
@@ -168,6 +210,7 @@ static double required_accuracy_for_level(int level) {
 
 static void reset_for_new_level(State state) {
 	// Σε level up κρατάμε το ίδιο τραγούδι αλλά καθαρίζουμε όλη την πρόοδο του run
+	// Έτσι το νέο level ξεκινά δίκαια από καθαρή κατάσταση
 	state->info.time = 0.0;
 	state->info.paused = true;
 	state->info.game_over = false;
@@ -191,6 +234,29 @@ static void reset_for_new_level(State state) {
 	append_song_control_events(state);
 }
 
+static void reset_for_restart(State state) {
+	state->info.time = 0.0;
+	state->info.paused = false;
+	state->info.game_over = false;
+	state->info.accuracy = 0.0;
+	state->info.score = 0.0;
+	state->recording_index = 0;
+	state->space_was_down = false;
+	state->n_was_down = false;
+	state->evaluated_clips = 0;
+
+	for (int i = 0; i < vector_size(state->clips); i++) {
+		Clip clip = vector_get_at(state->clips, i);
+		clear_list(clip->recorded);
+		clip->score = 0.0;
+		clip->accuracy = 0.0;
+		clip->evaluated = false;
+	}
+
+	clear_list(state->midi_events);
+	append_song_control_events(state);
+}
+
 // Επιστρέφει λιστα με τα note_on events του τραγουδιού που ανήκουν στο clip
 static List clip_song_notes(State state, Clip clip){
 	assert(state != NULL);
@@ -200,6 +266,7 @@ static List clip_song_notes(State state, Clip clip){
 	double clip_end = clip->start + clip->duration; // Υπολογίζουμε μία φορά το τέλος του clip για να μην το ξαναϋπολογίζουμε στο loop
 
 	List result = list_create(free); //Δημιουργούμε νέα λίστα για να έχει ο caller ownership και να μπορεί να την καταστρέψει μόνος του
+	assert(result != NULL);
 
 	for (ListNode node = list_first(state->midi_file->events);
 		 node != LIST_EOF;
@@ -207,6 +274,7 @@ static List clip_song_notes(State state, Clip clip){
 
 		 MidiEvent event = list_node_value(state->midi_file->events, node);
 
+		 // Κρατάμε μόνο NOTE γιατί τα υπόλοιπα events δεν εκφράζουν απόδοση παιξίματος
 		 if (event->type != MIDI_NOTE) continue; //Για scoring ενδιαφέρουν μόνο νότες, όχι program/control/marker
 
 		 if (event->velocity == 0) continue; // Αγνοούμε note_off events, γιατί για το scoring μετράμε μόνο note_on και όχι τη λήξη της νότας
@@ -222,6 +290,7 @@ static List clip_song_notes(State state, Clip clip){
 	return result;	
 }
 
+// Scoring policy documented in README
 static void update_state_accuracy(State state, Clip clip){
 	// Κλωνοποιούμε τα song notes ώστε να τα διαγράφουμε όπως ταιριάζουμε (κάθε note μία φορά)
 	List song_on_list = clip_song_notes(state, clip);
@@ -244,26 +313,31 @@ static void update_state_accuracy(State state, Clip clip){
 			ListNode song_prev = LIST_BOF;
 			ListNode song_node = LIST_EOF;
 
-			if (!find_first_song_match_node(song_on_list, played_on, &song_prev, &song_node))
+			// Find candidate match (same key/channel μέσα στο timing window)
+			bool has_candidate_match = find_first_song_match_node(song_on_list, played_on, &song_prev, &song_node);
+			if (!has_candidate_match)
 				continue;
 
 			MidiEvent song_on = list_node_value(song_on_list, song_node);
 			MidiEvent song_off = find_note_off_after(state->midi_file->events, song_on, clip_end);
 			MidiEvent played_off = find_note_off_after(clip->recorded, played_on, clip_end);
 
-			double time_diff = fabs(played_on->time - song_on->time);
-			double duration_diff = 0.0;
 
+			double timing_error = fabs(played_on->time - song_on->time);
+
+			double duration_error = 0.0;
+
+			// Στα drums (channel 9) η διάρκεια δεν είναι μουσικά κρίσιμη
 			if (clip->channel != 9 && song_off != NULL && played_off != NULL) {
 				double song_duration = song_off->time - song_on->time;
 				double played_duration = played_off->time - played_on->time;
-				duration_diff = fabs(played_duration - song_duration);
+				duration_error = fabs(played_duration - song_duration);
 			}
-			// Στα drums (channel 9) η διάρκεια δεν είναι μουσικά κρίσιμη
+			
+			double total_error = timing_error + duration_error;
 
-			double diff = time_diff + duration_diff;
-			double note_score = exp(-pow(diff / DIFF_SIGMA_SEC, 2));
-			clip_score += note_score;
+			double score_contribution = exp(-pow(total_error / DIFF_SIGMA_SEC, 2));
+			clip_score += score_contribution;
 
 			played_on->time = song_on->time;
 			if (song_off != NULL && played_off != NULL)
@@ -278,17 +352,7 @@ static void update_state_accuracy(State state, Clip clip){
 	int normalization_count = (song_on_count > played_on_count) ? song_on_count : played_on_count;
 	clip->score = clip_score;
 	clip->accuracy = (normalization_count > 0) ? clip_score / normalization_count : 0.0;
-
-	if (!clip->evaluated) {
-		state->info.score += clip->score;
-		state->evaluated_clips++;
-
-		// Ενημερώνουμε τον κυλιόμενο μέσο όρο αποδοτικά χωρίς να χρειάζεται ο τελικός υπολογισμός
-		double prev_total = state->info.accuracy * (state->evaluated_clips - 1);
-		state->info.accuracy = (prev_total + clip->accuracy) / state->evaluated_clips;
-		// Το global accuracy είναι μέσος όρος των ολοκληρωμένων clips
-		clip->evaluated = true;
-	}
+	refresh_live_totals(state);
 
 	list_destroy(song_on_list);
 }
@@ -296,7 +360,9 @@ static void update_state_accuracy(State state, Clip clip){
 static void clip_index_build(State state, Clip clip) {
 	// Δεν κάνουμε destroy στα στοιχεία του inner vector γιατί δείχνουν σε events του midi_file
 	// Χρησιμοποιούμε pointers για να εξοικονομήση μνήμης 
+	// Το index φτιάχνεται μία φορά ώστε το render loop να μη σκανάρει όλο το midi κάθε frame
 	Vector clip_notes = vector_create(0, NULL);
+	assert(clip_notes != NULL);
 	double clip_start = clip->start;
 	double clip_end = clip_start + clip->duration;
 
@@ -448,6 +514,7 @@ double state_total_duration(State state) {
 
 // Επιστρέφει το πρώτο index i ώστε notes[i]->time >= target_time
 static int lower_bound_note_time(Vector notes, double target_time) {
+	// Binary search για να βρίσκουμε γρήγορα την πρώτη ορατή νότα
 	int left = 0;
 	int right = vector_size(notes);
 
@@ -476,6 +543,7 @@ List state_displayed_notes(State state, double time_window) {
 	Vector clip_notes = vector_get_at(state->clip_note_index, state->recording_index);
 	
 	List result = list_create(free);
+	assert(result != NULL);
 	double search_end = window_end < clip_end ? window_end : clip_end;
 
 	int first_visible_note_index = lower_bound_note_time(clip_notes, current_time);
@@ -485,6 +553,7 @@ List state_displayed_notes(State state, double time_window) {
 			break;
 
 		MidiEvent clone = malloc(sizeof(*clone));
+		assert(clone != NULL);
 		*clone = *event;
 		list_insert_next(result, list_last(result), clone);
 	}
@@ -520,7 +589,9 @@ List state_playback_events(State state, double since) {
 	}
 
 	List result = list_create(free);
+	assert(result != NULL);
 
+	// Φιλτράρουμε στο [from, now] ώστε να στείλουμε μόνο τα καινούρια events του frame
 	// Τα βάζουμε πρώτα για να στηθεί σωστά ο ήχος πριν μπουν οι νότες
 	for (ListNode node = list_first(state -> midi_events);
 		 node != LIST_EOF;
@@ -531,12 +602,51 @@ List state_playback_events(State state, double since) {
 		// Εδω κρατάμε μόνο οτι ακούγεται από το from μέχρι το now
 		if (from <= event -> time && event -> time <= now){
 			MidiEvent clone = malloc(sizeof(*clone)); // malloc γιατί το event πρέπει να μείνει μετα το return
+			assert(clone != NULL);
 			*clone = *event;
 			insert_event_sorted(result, clone);  // Sorted insert για να μείνει η λίστα σε σωστή χρονική σειρά
 		}
 		}
 
 	return result;
+}
+
+// Mικρός helper για να μένει καθαρό το state_update
+// Για να ξεχωρίζει η ευθύνη "καταγραφή input" από τις υπόλοιπες μεταβάσεις state
+static void record_changed_keys_for_clip(Clip active_clip, KeyState ks, double event_time) {
+	for (int key = 0; key < 128; key++) {
+		if (ks->changed_keys[key] < 0)
+			continue;
+
+		MidiEvent event = malloc(sizeof(*event));
+		assert(event != NULL);
+		event->type = MIDI_NOTE;
+		event->time = event_time;
+		event->channel = active_clip->channel;
+		event->key = (uint8_t)key; // MIDI keys είναι 8-bit (0-127)
+		event->velocity = (uint8_t)ks->changed_keys[key];
+
+		list_insert_next(active_clip->recorded, list_last(active_clip->recorded), event);
+	}
+}
+
+// Helper για "κλείσιμο" νότων στο clip end
+// ωστε να εξηγείται καθαρά γιατί αποφεύγουμε κολλημένες νότες στα loops
+static void emit_note_off_for_held_keys(Clip active_clip, KeyState ks, double note_off_time) {
+	for (int note = 0; note < 128; note++) {
+		if (ks->active_keys[note] <= 0)
+			continue;
+
+		MidiEvent off = malloc(sizeof(*off));
+		assert(off != NULL);
+		off->type = MIDI_NOTE;
+		off->time = note_off_time;
+		off->channel = active_clip->channel;
+		off->key = (uint8_t)note;
+		off->velocity = 0;
+
+		list_insert_next(active_clip->recorded, list_last(active_clip->recorded), off);
+	}
 }
 
 void state_update(State state, KeyState ks, double elapsed_time) {
@@ -553,9 +663,12 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 
 	//Το spacebar λειτουργεί σαν pause/resume και βγάζει από game over
 	if (space_pressed) {
-		if (state -> info.paused || state -> info.game_over){
+		if (state -> info.game_over) {
+			reset_for_restart(state);
+			state->space_was_down = true;
+			return;
+		} else if (state -> info.paused) {
 			state -> info.paused = false;
-			state -> info.game_over = false;
 		}
 		else state -> info.paused = true;
 	}
@@ -586,18 +699,9 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 
 	if (state->info.time >= clip_start && state->info.time <= clip_end){
 		// Καταγραφή μόνο των πλήκτρων που άλλαξαν
-		for (int key = 0; key < 128; key++){
-			if (ks->changed_keys[key] < 0) continue;
-		
-			MidiEvent event = malloc(sizeof(*event));
-			event->type = MIDI_NOTE;
-			event->time = state->info.time;
-			event->channel = active_clip->channel;
-			event->key = (uint8_t)key; // MIDI keys είναι 8-bit (0-127)
-			event->velocity = (uint8_t)ks->changed_keys[key];
+		record_changed_keys_for_clip(active_clip, ks, state->info.time);
 
-			list_insert_next(active_clip->recorded, list_last(active_clip->recorded), event);
-		}
+		update_state_accuracy(state, active_clip);
 	}
 
 	// Όταν κλείνει το clip
@@ -605,21 +709,12 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 	if (previous_time < clip_end && state->info.time >= clip_end){
 
 		// Κλείνουμε όσα πλήκτρα ειναι ακομα πατημενα για να μην μεινουν κολλημενες νότες
-		for (int note = 0; note < 128; note++){
-			if(ks->active_keys[note] > 0){
-				MidiEvent off = malloc(sizeof(*off));
-				off->type = MIDI_NOTE;
-				off->time = clip_end;
-				off->channel = active_clip->channel;
-				off->key = (uint8_t)note;
-				off->velocity = 0;
-
-				list_insert_next(active_clip->recorded, list_last(active_clip->recorded), off);
-			}
-		}  
+		emit_note_off_for_held_keys(active_clip, ks, clip_end);
 
 		update_state_accuracy(state, active_clip);
+		active_clip->evaluated = true;
 		
+		// Το loop χτίζεται από corrected events ώστε οι επαναλήψεις να μένουν μουσικά σταθερές
 		// Πρώτα κάνουμε scoring/correction και μετά παράγουμε loop playback events
 		if (active_clip->duration > 0){
 			for(ListNode pnode = list_first(active_clip->plays);
@@ -645,6 +740,7 @@ void state_update(State state, KeyState ks, double elapsed_time) {
 						if (t > play_end) break;
 
 						MidiEvent clone = malloc(sizeof(*clone));
+						assert(clone != NULL);
 						*clone = *rec;
 						clone->time = t;
 						insert_event_sorted(state->midi_events, clone);

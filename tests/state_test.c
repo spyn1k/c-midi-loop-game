@@ -288,6 +288,9 @@ void test_state_matching_note_increases_score() {
 	ks.active_keys[key] = (char)velocity;
 	state_update(state, &ks, dt);
 
+	TEST_ASSERT(state_info(state)->score > 0.0);
+	TEST_ASSERT(state_info(state)->accuracy > 0.0);
+
 	memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
 	ks.changed_keys[key] = 0;
 	ks.active_keys[key] = 0;
@@ -307,6 +310,33 @@ void test_state_matching_note_increases_score() {
 	state_destroy(state);
 }
 
+void test_state_restart_from_game_over() {
+	State state = state_create("test.mid");
+	TEST_ASSERT(state != NULL);
+
+	struct key_state ks = empty_key_state();
+	ks.space = true;
+	state_update(state, &ks, 0.0);
+	ks.space = false;
+
+	for (int step = 0; step < 6000 && !state_info(state)->game_over; step++) {
+		memset(ks.changed_keys, -1, sizeof(ks.changed_keys));
+		state_update(state, &ks, 0.01);
+	}
+
+	TEST_ASSERT(state_info(state)->game_over);
+
+	ks.space = true;
+	state_update(state, &ks, 0.0);
+	ks.space = false;
+
+	TEST_ASSERT(!state_info(state)->game_over);
+	TEST_ASSERT(!state_info(state)->paused);
+	TEST_ASSERT(double_equal(state_info(state)->time, 0.0));
+
+	state_destroy(state);
+}
+
 // Λίστα με όλα τα tests προς εκτέλεση
 TEST_LIST = {
 	{ "test_state_create", test_state_create },
@@ -317,5 +347,6 @@ TEST_LIST = {
 	{ "test_state_clip_recording_looping_basic", test_state_clip_recording_looping_basic },
 	{ "test_state_no_play_results_in_zero_score", test_state_no_play_results_in_zero_score },
 	{ "test_state_matching_note_increases_score", test_state_matching_note_increases_score },
+	{ "test_state_restart_from_game_over", test_state_restart_from_game_over },
 	{ NULL, NULL } // τερματίζουμε τη λίστα με NULL
 };
