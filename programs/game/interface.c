@@ -467,7 +467,7 @@ void interface_draw_frame(State state) {
 
         float hit_y = keyboard_top_y(screen_h) + 2.0f;
 
-        // Lane guides για να φαίνεται καθαρά πού κατεβαίνει κάθε mapped πλήκτρο.
+        // Lane guides για να φαίνεται καθαρά πού κατεβαίνει κάθε mapped πλήκτρο
         float lane_key_w = white_key_width(screen_w);
         for (int i = 0; i < 12; i++) {
             int lane_key = ui_midi_map[i];
@@ -477,7 +477,7 @@ void interface_draw_frame(State state) {
             DrawRectangle((int)(lane_x - lane_w / 2.0f), 80, (int)lane_w, (int)(hit_y - 80.0f), lane_color);
         }
 
-        // Ευδιάκριτη «ζώνη χτυπήματος» πάνω από τα tiles.
+        // Ευδιάκριτη ζώνη χτυπήματος πάνω από τα tiles
         DrawRectangle(0, (int)hit_y - 8, screen_w, 16, Fade(GOLD, 0.12f));
         DrawLine(0, (int)hit_y, screen_w, (int)hit_y, BLACK);
         DrawLine(0, (int)hit_y + 1, screen_w, (int)hit_y + 1, Fade(RAYWHITE, 0.8f));
