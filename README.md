@@ -12,7 +12,7 @@ An interactive real-time MIDI rhythm and live-looping game written in C, featuri
 
 * **Real-Time MIDI Processing:** Parses standard `.mid` files, tracks `rec`/`play` section markers, and dispatches `MIDI_NOTE`, `MIDI_CONTROL_CHANGE`, and `MIDI_PROGRAM_CHANGE` events to a software synthesizer.
 * **Clip Recording & Live Looping:** Players record song sections clip-by-clip; completed clips are automatically quantized and looped across their designated playback segments to build the full arrangement.
-* **High-Performance Event Indexing:** Uses precomputed per-clip note indices (`Vector`) combined with binary search ($O(\log M + K)$) to retrieve visible notes per frame without scanning the full song.
+* **High-Performance Event Indexing:** Uses precomputed per-clip note indices (`Vector`) combined with binary search (`O(log M + K)`) to retrieve visible notes per frame without scanning the full song.
 * **Playable Without External Hardware:** Includes custom 12-key PC keyboard-to-MIDI mapping per active channel in `game.c`, allowing immediate play without an external MIDI controller.
 * **Clean Modular Architecture:** Strict information hiding separating game state/logic (`state.h` / `state.c`) from rendering and audio I/O (`interface.h` / `interface.c`).
 
@@ -46,7 +46,7 @@ Because the interface interacts exclusively with `state.h`, internal data struct
 * `Clip`: Stores clip name, MIDI channel, time interval, recorded events, play segments, and per-clip score/accuracy.
 * `ClipPlay`: Stores `start` and `duration` for each looped playback segment.
 
-**Rationale:** `Vector` provides $O(1)$ random access for clips and per-clip binary search indexing, while `List` simplifies sequential event traversal and clean memory ownership/destruction.
+**Rationale:** `Vector` provides `O(1)` random access for clips and per-clip binary search indexing, while `List` simplifies sequential event traversal and clean memory ownership/destruction.
 
 ---
 
@@ -71,7 +71,7 @@ Returns `note_on` events within the visible lookahead window `[now, now + time_w
 2. Locates the first visible note via binary search (`lower_bound_note_time`).
 3. Performs a localized scan up to `search_end`.
 
-**Complexity:** $O(\log M + K)$, where $M$ is the number of notes in the clip and $K$ is the number of visible notes returned—eliminating full-song scans on every frame.
+**Complexity:** `O(log M + K)`, where $M$ is the number of notes in the clip and $K$ is the number of visible notes returned—eliminating full-song scans on every frame.
 
 ### 4.3 `state_playback_events`
 Returns events within `[now - since, now]` (clamped at `0`). Events are inserted in order via `insert_event_sorted` to guarantee non-decreasing chronological output.
@@ -99,7 +99,7 @@ Handles the per-frame simulation step:
 ## 6. Scoring Policy, Auto-Correction & Progression
 
 Implemented in `modules/state.c` with explicit constants:
-* `MATCH_WINDOW_SEC = 0.1`: A recorded `note_on` matches a song `note_on` if $|\Delta t| \le 0.1\text{ s}$ on the same key and channel.
+* `MATCH_WINDOW_SEC = 0.1`: A recorded `note_on` matches a song `note_on` if `|Δt| <= 0.1 s` on the same key and channel.
 * `DIFF_SIGMA_SEC = 0.1`: Note score contribution is calculated as:
   $$\text{score} = \exp\left(-\left(\frac{\text{diff}}{0.1}\right)^2\right)$$
 
@@ -120,3 +120,7 @@ Implemented in `modules/state.c` with explicit constants:
 * At song completion, the run accuracy is checked against the level threshold:
   $$\text{threshold} = \min(0.85,\ 0.55 + 0.03 \times (\text{level} - 1))$$
 * Meeting the threshold advances the player to the next level (up to Level 10) and resets the arrangement; failing triggers Game Over.
+
+
+> [!NOTE]
+> Originally developed for the Data Structures & Programming Techniques course at the Department of Informatics and Telecommunications, NKUA.
